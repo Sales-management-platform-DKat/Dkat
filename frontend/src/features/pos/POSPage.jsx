@@ -13,6 +13,7 @@ import PreorderDialog from '../preorders/PreorderDialog.jsx';
 
 const METHODS = [['CASH', 'Tiền mặt'], ['BANK_TRANSFER', 'Chuyển khoản'], ['CARD', 'Thẻ'], ['OTHER', 'Khác']];
 const QUICK_CASH = [50000, 100000, 200000, 500000];
+const POS_PAGE_SIZE = 24;
 
 function PaymentDialog({ order, method, setMethod, tendered, setTendered, busy, onConfirm, onLater, onCancelOrder, t, formatCurrency }) {
   const total = Number(order.totalAmount);
@@ -45,8 +46,9 @@ export default function POSPage({ branchId, branch, storeName }) {
   const { t, formatCurrency } = useLanguage();
   const [query, setQuery] = useState('');
   const [search, setSearch] = useState('');
-  const [inventory, setInventory] = useState([]);
-  const [products, setProducts] = useState([]);
+  const [page, setPage] = useState(1);
+  const [catalog, setCatalog] = useState([]);
+  const [hasNextPage, setHasNextPage] = useState(false);
   const [cart, setCart] = useState([]);
   const [discount, setDiscount] = useState('');
   const [customerQuery, setCustomerQuery] = useState('');
@@ -61,8 +63,17 @@ export default function POSPage({ branchId, branch, storeName }) {
   const [paidOrder, setPaidOrder] = useState(null);
   const [preorderFor, setPreorderFor] = useState(null);
   const creating = useRef(false);
+  const loadSeq = useRef(0);
+  const abortRef = useRef(null);
+  const searchInputRef = useRef(null);
 
-  useEffect(() => { const timer = setTimeout(() => setSearch(query.trim()), 250); return () => clearTimeout(timer); }, [query]);
+  useEffect(() => {
+    const timer = setTimeout(() => {
+      setSearch(query.trim());
+      setPage(1);
+    }, 180);
+    return () => clearTimeout(timer);
+  }, [query]);
   useEffect(() => {
     if (customerQuery.trim().length < 2 || selectedCustomer) { setCustomerResults([]); return undefined; }
     let active = true;
@@ -70,28 +81,77 @@ export default function POSPage({ branchId, branch, storeName }) {
     return () => { active = false; clearTimeout(timer); };
   }, [customerQuery, selectedCustomer]);
 
-  async function loadCatalog(term = search) {
+  async function loadCatalog(term = search, pageNum = page) {
     if (!branchId) { setLoading(false); return; }
-    setLoading(true); setLoadError(null);
-    const results = await Promise.allSettled([
-      listInventory({ branchId, keyword: term, page: 1, size: 100 }),
-      listProducts({ keyword: term, page: 1, size: 100, sort: 'name' }),
-    ]);
-    const failed = results.find((result) => result.status === 'rejected');
-    if (failed) { setInventory([]); setProducts([]); setLoadError(failed.reason); }
-    else { setInventory(results[0].value || []); setProducts(results[1].value || []); }
-    setLoading(false);
+    abortRef.current?.abort();
+    const controller = new AbortController();
+    abortRef.current = controller;
+    const seq = ++loadSeq.current;
+    setLoading(true);
+    setLoadError(null);
+    try {
+      const invRows = await listInventory({
+        branchId, keyword: term, page: pageNum, size: POS_PAGE_SIZE, activeOnly: true, signal: controller.signal,
+      });
+      if (seq !== loadSeq.current) return;
+      const rows = Array.isArray(invRows) ? invRows : [];
+      // Live API returns price & imageUrl directly on inventory items (1 fast query).
+      // Fallback to joining with listProducts only for demo/mock adapters without price.
+      let items;
+      if (!rows.length || rows[0].price != null) {
+        items = rows.map((row) => ({
+          ...row,
+          variant_id: row.variantId,
+          variant_name: row.variantName,
+        }));
+      } else {
+        const prodRows = await listProducts({ keyword: term, page: pageNum, size: POS_PAGE_SIZE, sort: 'name' });
+        if (seq !== loadSeq.current) return;
+        const stockById = new Map(rows.map((item) => [item.variantId, item]));
+        items = (Array.isArray(prodRows) ? prodRows : []).flatMap((product) => product.variants.map((variant) => {
+          const stock = stockById.get(variant.variant_id);
+          return stock ? { ...variant, ...stock, imageUrl: product.image_url } : null;
+        })).filter(Boolean);
+      }
+      setCatalog(items);
+      setHasNextPage(rows.length === POS_PAGE_SIZE);
+    } catch (error) {
+      if (error?.name === 'AbortError' || seq !== loadSeq.current) return;
+      setCatalog([]);
+      setHasNextPage(false);
+      setLoadError(error);
+    } finally {
+      if (seq === loadSeq.current) setLoading(false);
+    }
   }
-  useEffect(() => { loadCatalog(); }, [search, branchId]);
-  useEffect(() => { setCart([]); setPendingOrder(null); }, [branchId]);
+  useEffect(() => {
+    loadCatalog();
+    return () => abortRef.current?.abort();
+  }, [search, branchId, page]);
+  useEffect(() => { setCart([]); setPendingOrder(null); setPage(1); }, [branchId]);
 
-  const catalog = useMemo(() => {
-    const stockById = new Map(inventory.map((item) => [item.variantId, item]));
-    return products.flatMap((product) => product.variants.map((variant) => {
-      const stock = stockById.get(variant.variant_id);
-      return stock ? { ...variant, ...stock, imageUrl: product.image_url } : null;
-    })).filter(Boolean);
-  }, [inventory, products]);
+  function handleSearchKeyDown(event) {
+    if (event.key !== 'Enter') return;
+    const raw = query.trim();
+    if (!raw) return;
+    event.preventDefault();
+    const low = raw.toLowerCase();
+    const exact = catalog.find((item) =>
+      String(item.sku || '').toLowerCase() === low
+      || String(item.barcode || '').toLowerCase() === low
+      || String(item.productCode || '').toLowerCase() === low
+    );
+    const match = exact || (catalog.length === 1 ? catalog[0] : null);
+    if (match) {
+      add(match);
+      setQuery('');
+      setSearch('');
+      setPage(1);
+    } else if (raw !== search) {
+      setSearch(raw);
+      setPage(1);
+    }
+  }
 
   const subtotal = cart.reduce((sum, line) => sum + Number(line.price) * line.quantity, 0);
   const discountValue = Math.min(Math.max(0, Number(discount || 0)), subtotal);
@@ -210,40 +270,59 @@ export default function POSPage({ branchId, branch, storeName }) {
     </div>
     <div className="pos-live-layout">
       <section className="panel pos-live-catalog">
-        <div className="toolbar"><input aria-label={t('Tìm sản phẩm bán hàng')} placeholder={t('Tìm theo tên hoặc SKU')} value={query} onChange={(event) => setQuery(event.target.value)} autoFocus /></div>
+        <div className="toolbar">
+          <div className="product-search-box">
+            <input ref={searchInputRef} aria-label={t('Tìm sản phẩm bán hàng')} placeholder={t('Tìm theo tên, mã SP, SKU hoặc quét barcode (Enter để thêm)')} value={query} onChange={(event) => setQuery(event.target.value)} onKeyDown={handleSearchKeyDown} autoFocus />
+            {query && <button type="button" className="product-search-clear" aria-label={t('Xóa tìm kiếm')} onClick={() => { setQuery(''); setSearch(''); setPage(1); searchInputRef.current?.focus(); }}>×</button>}
+          </div>
+          <span className="muted small">{catalog.length} {t('sản phẩm')}</span>
+        </div>
         {loading ? <LoadingState label={t('Đang tải sản phẩm…')} />
           : loadError ? <ErrorState error={loadError} onRetry={() => loadCatalog()} />
             : !catalog.length ? <EmptyState title={t('Không có sản phẩm')} description={t('Kiểm tra từ khóa tìm kiếm hoặc thêm sản phẩm ở màn hình Sản phẩm.')} />
-              : <div className="pos-live-grid">{catalog.map((item) => {
-                const out = item.available < 1;
-                return <div className={`pos-live-item${out ? ' is-out' : ''}`} key={item.variantId}>
-                  <button type="button" className="pos-live-item-main" onClick={() => add(item)} aria-label={`${item.productName} ${item.variantName}`}>
-                    {item.imageUrl ? <img className="pos-live-thumb" src={apiAssetUrl(item.imageUrl)} alt="" loading="lazy" onError={(event) => { event.currentTarget.hidden = true; }} /> : <span className="pos-live-thumb is-empty" aria-hidden="true">{item.productName.slice(0, 1)}</span>}
-                    <span className="pos-live-item-name">{item.productName}</span>
-                    <small>{item.variantName} · {item.sku}</small>
-                    <strong>{formatCurrency(Number(item.price))}</strong>
-                    <span className={`badge ${out ? 'amber' : 'green'}`}>{out ? t('Hết hàng') : `${t('Còn')} ${item.available}`}</span>
-                  </button>
-                  {out && <button type="button" className="btn outline pos-preorder-btn" onClick={() => setPreorderFor(item.variantId)}>{t('Đặt trước')}</button>}
-                </div>;
-              })}</div>}
+              : <>
+                <div className="pos-live-grid">{catalog.map((item) => {
+                  const out = item.available < 1;
+                  return <div className={`pos-live-item${out ? ' is-out' : ''}`} key={item.variantId}>
+                    <button type="button" className="pos-live-item-main" onClick={() => add(item)} aria-label={`${item.productName} ${item.variantName}`}>
+                      {item.imageUrl ? <img className="pos-live-thumb" src={apiAssetUrl(item.imageUrl)} alt="" loading="lazy" onError={(event) => { event.currentTarget.hidden = true; }} /> : <span className="pos-live-thumb is-empty" aria-hidden="true">{item.productName.slice(0, 1)}</span>}
+                      <span className="pos-live-item-name">{item.productName}</span>
+                      <small>{item.variantName} · {item.sku}</small>
+                      <strong>{formatCurrency(Number(item.price))}</strong>
+                      <span className={`badge ${out ? 'amber' : 'green'}`}>{out ? t('Hết hàng') : `${t('Còn')} ${item.available}`}</span>
+                    </button>
+                    {out && <button type="button" className="btn outline pos-preorder-btn" onClick={() => setPreorderFor(item.variantId)}>{t('Đặt trước')}</button>}
+                  </div>;
+                })}</div>
+                {(page > 1 || hasNextPage) && <div className="product-pagination">
+                  <span className="muted small">{t('Trang')} {page}</span>
+                  <div className="actions">
+                    <button type="button" className="btn outline" disabled={page <= 1 || loading} onClick={() => setPage((p) => Math.max(1, p - 1))}>{t('Trang trước')}</button>
+                    <button type="button" className="btn outline" disabled={!hasNextPage || loading} onClick={() => setPage((p) => p + 1)}>{t('Trang sau')}</button>
+                  </div>
+                </div>}
+              </>}
       </section>
       <section className="panel pos-live-checkout">
         <div className="section-title"><h3>{t('Đơn hàng hiện tại')}</h3>{cart.length > 0 && <button className="link danger" onClick={clearCart}>{t('Xóa giỏ hàng')}</button>}</div>
-        {paidOrder && !cart.length && <div className="notice success-state">{t('Đã thanh toán')} {paidOrder.orderCode}. {t('Chọn sản phẩm để bắt đầu đơn mới.')}</div>}
-        {cart.length ? <div className="pos-live-lines">{cart.map((line) => <div className="pos-live-line" key={line.variantId}>
-          <div><strong>{line.name}</strong><small className="block muted">{line.variantName} · {line.sku}</small><small>{formatCurrency(line.price)} × {line.quantity} = <b>{formatCurrency(line.price * line.quantity)}</b></small></div>
-          <div className="actions stepper-actions"><button className="icon-btn" aria-label={t('Giảm số lượng')} onClick={() => adjust(line.variantId, -1)}>−</button><span>{line.quantity}</span><button className="icon-btn" aria-label={t('Tăng số lượng')} onClick={() => adjust(line.variantId, 1)}>+</button></div>
-        </div>)}</div> : !paidOrder && <EmptyState title={t('Giỏ hàng trống')} description={t('Chọn sản phẩm bên trái để bắt đầu đơn bán.')} icon="⊞" />}
-        <label className="field">{t('Khách hàng (tùy chọn)')}<input value={customerQuery} onChange={(event) => { setCustomerQuery(event.target.value); setSelectedCustomer(null); }} placeholder={t('Tìm tên hoặc số điện thoại')} /></label>
-        {customerResults.length > 0 && <div className="customer-suggestions" role="listbox">{customerResults.map((item) => <button type="button" role="option" aria-selected={false} key={item.customerId} onClick={() => { setSelectedCustomer(item); setCustomerQuery(`${item.fullName} · ${item.phone || ''}`); setCustomerResults([]); }}>{item.fullName} · {item.phone || item.email || item.customerId}</button>)}</div>}
-        <label className="field">{t('Giảm giá (VND)')}<input type="number" min="0" max={subtotal} step="1000" value={discount} placeholder="0" onChange={(event) => setDiscount(event.target.value)} /></label>
-        <div className="pos-live-totals">
-          <div className="pos-live-total"><span>{t('Tạm tính')}</span><strong>{formatCurrency(subtotal)}</strong></div>
-          {discountValue > 0 && <div className="pos-live-total"><span>{t('Giảm giá')}</span><strong>− {formatCurrency(discountValue)}</strong></div>}
-          <div className="pos-live-total grand-total"><span>{t('Khách cần thanh toán')}</span><strong>{formatCurrency(total)}</strong></div>
+        <div className="pos-live-checkout-body">
+          {paidOrder && !cart.length && <div className="notice success-state">{t('Đã thanh toán')} {paidOrder.orderCode}. {t('Chọn sản phẩm để bắt đầu đơn mới.')}</div>}
+          {cart.length ? <div className="pos-live-lines">{cart.map((line) => <div className="pos-live-line" key={line.variantId}>
+            <div><strong>{line.name}</strong><small className="block muted">{line.variantName} · {line.sku}</small><small>{formatCurrency(line.price)} × {line.quantity} = <b>{formatCurrency(line.price * line.quantity)}</b></small></div>
+            <div className="actions stepper-actions"><button className="icon-btn" aria-label={t('Giảm số lượng')} onClick={() => adjust(line.variantId, -1)}>−</button><span>{line.quantity}</span><button className="icon-btn" aria-label={t('Tăng số lượng')} onClick={() => adjust(line.variantId, 1)}>+</button></div>
+          </div>)}</div> : !paidOrder && <EmptyState title={t('Giỏ hàng trống')} description={t('Chọn sản phẩm bên trái để bắt đầu đơn bán.')} icon="⊞" />}
+          <label className="field">{t('Khách hàng (tùy chọn)')}<input value={customerQuery} onChange={(event) => { setCustomerQuery(event.target.value); setSelectedCustomer(null); }} placeholder={t('Tìm tên hoặc số điện thoại')} /></label>
+          {customerResults.length > 0 && <div className="customer-suggestions" role="listbox">{customerResults.map((item) => <button type="button" role="option" aria-selected={false} key={item.customerId} onClick={() => { setSelectedCustomer(item); setCustomerQuery(`${item.fullName} · ${item.phone || ''}`); setCustomerResults([]); }}>{item.fullName} · {item.phone || item.email || item.customerId}</button>)}</div>}
+          <label className="field">{t('Giảm giá (VND)')}<input type="number" min="0" max={subtotal} step="1000" value={discount} placeholder="0" onChange={(event) => setDiscount(event.target.value)} /></label>
         </div>
-        <button className="btn primary pos-live-submit" disabled={busy || !cart.length} onClick={createOrder}>{busy ? t('Đang tạo đơn…') : t('Thanh toán')} →</button>
+        <div className="pos-live-footer">
+          <div className="pos-live-totals">
+            <div className="pos-live-total"><span>{t('Tạm tính')}</span><strong>{formatCurrency(subtotal)}</strong></div>
+            {discountValue > 0 && <div className="pos-live-total"><span>{t('Giảm giá')}</span><strong>− {formatCurrency(discountValue)}</strong></div>}
+            <div className="pos-live-total grand-total"><span>{t('Khách cần thanh toán')}</span><strong>{formatCurrency(total)}</strong></div>
+          </div>
+          <button className="btn primary pos-live-submit" disabled={busy || !cart.length} onClick={createOrder}>{busy ? t('Đang tạo đơn…') : t('Thanh toán')} →</button>
+        </div>
       </section>
     </div>
     {pendingOrder && <PaymentDialog order={pendingOrder} method={paymentMethod} setMethod={setPaymentMethod} tendered={tendered} setTendered={setTendered} busy={busy}

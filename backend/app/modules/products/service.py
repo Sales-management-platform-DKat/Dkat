@@ -13,6 +13,17 @@ from app.modules.products.schemas import (
 from app.modules.products.variant_service import list_variant_details, save_variant
 from app.modules.products.variant_schemas import ProductFullInput, VariantInput
 
+PRODUCT_INNER_ORDER = {
+    "id": "p.product_id ASC",
+    "-id": "p.product_id DESC",
+    "name": "p.name ASC, p.product_id ASC",
+    "-name": "p.name DESC, p.product_id ASC",
+    "createdAt": "p.created_at ASC, p.product_id ASC",
+    "-createdAt": "p.created_at DESC, p.product_id ASC",
+    "price": "COALESCE(vp.min_price, 999999999999) ASC, p.product_id ASC",
+    "-price": "COALESCE(vp.min_price, -1) DESC, p.product_id ASC",
+}
+
 PRODUCT_ORDER = {
     "id": "p.product_id ASC",
     "-id": "p.product_id DESC",
@@ -20,6 +31,8 @@ PRODUCT_ORDER = {
     "-name": "p.name DESC, p.product_id ASC",
     "createdAt": "p.created_at ASC, p.product_id ASC",
     "-createdAt": "p.created_at DESC, p.product_id ASC",
+    "price": "COALESCE(p.min_price, 999999999999) ASC, p.product_id ASC",
+    "-price": "COALESCE(p.min_price, -1) DESC, p.product_id ASC",
 }
 
 
@@ -29,36 +42,55 @@ def list_products(
     status: ProductStatus = "ACTIVE", sort: ProductSort = "id",
 ) -> list[Product]:
     term = (keyword or "").strip()
-    pattern = "%" + term.replace("!", "!!").replace("%", "!%").replace("_", "!_") + "%"
+    tokens = [tok for tok in term.split() if tok][:5]
+    inner_order = PRODUCT_INNER_ORDER[sort]
     order = PRODUCT_ORDER[sort]
+
+    where_clauses = ["p.store_id = :store_id", "p.status = :status"]
+    params: dict = {
+        "store_id": store_id, "limit": limit, "offset": offset, "status": status,
+    }
+    if category_id is not None:
+        where_clauses.append("p.category_id = :category_id")
+        params["category_id"] = category_id
+
+    for idx, tok in enumerate(tokens):
+        key = f"tok_{idx}"
+        escaped = tok.replace("!", "!!").replace("%", "!%").replace("_", "!_")
+        params[key] = f"%{escaped}%"
+        where_clauses.append(
+            f"(p.name LIKE :{key} ESCAPE '!' "
+            f"OR p.product_code LIKE :{key} ESCAPE '!' "
+            f"OR EXISTS (SELECT 1 FROM product_variants AS matched "
+            f"WHERE matched.product_id = p.product_id "
+            f"AND (matched.sku LIKE :{key} ESCAPE '!' "
+            f"OR matched.barcode LIKE :{key} ESCAPE '!' "
+            f"OR matched.variant_name LIKE :{key} ESCAPE '!')))"
+        )
+
     rows = connection.execute(
         text(f"""
             SELECT p.product_id, p.category_id, p.product_code, p.name, p.image_url,
                    v.variant_id, v.sku, v.variant_name, v.price
             FROM (
-                SELECT p.product_id, p.category_id, p.product_code, p.name, p.image_url, p.created_at
+                SELECT p.product_id, p.category_id, p.product_code, p.name, p.image_url, p.created_at,
+                       vp.min_price
                 FROM products AS p
-                WHERE p.store_id = :store_id AND p.status = :status
-                  AND (:category_id IS NULL OR p.category_id = :category_id)
-                  AND (:pattern IS NULL
-                    OR p.name LIKE :pattern ESCAPE '!'
-                    OR p.product_code LIKE :pattern ESCAPE '!'
-                    OR EXISTS (
-                        SELECT 1 FROM product_variants AS matched
-                        WHERE matched.product_id = p.product_id
-                          AND matched.sku LIKE :pattern ESCAPE '!'
-                    ))
-                ORDER BY {order}
+                LEFT JOIN (
+                    SELECT product_id, MIN(price) AS min_price
+                    FROM product_variants
+                    WHERE status = 'ACTIVE'
+                    GROUP BY product_id
+                ) AS vp ON vp.product_id = p.product_id
+                WHERE {" AND ".join(where_clauses)}
+                ORDER BY {inner_order}
                 LIMIT :limit OFFSET :offset
             ) AS p
             LEFT JOIN product_variants AS v
                 ON v.product_id = p.product_id AND v.status = 'ACTIVE'
             ORDER BY {order}, v.variant_id
         """),
-        {
-            "store_id": store_id, "limit": limit, "offset": offset, "status": status,
-            "category_id": category_id, "pattern": pattern if term else None,
-        },
+        params,
     ).mappings()
 
     products: dict[int, Product] = {}

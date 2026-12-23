@@ -1,4 +1,5 @@
 from datetime import datetime, timezone
+from decimal import Decimal
 from typing import Annotated, Generic, Literal, TypeVar
 
 from pydantic import BaseModel, ConfigDict, Field, StringConstraints, field_validator, model_validator
@@ -53,9 +54,13 @@ class InventoryItem(BaseModel):
     branchName: str
     productId: int
     productName: str
+    productCode: str | None = None
+    imageUrl: str | None = None
     variantId: int
     variantName: str
     sku: str
+    barcode: str | None = None
+    price: Decimal | None = None
     quantity: int
     reserved: int
     available: int

@@ -1,7 +1,14 @@
 import { apiRequest } from '../../auth-client.js';
 
-export function listProducts({ keyword = '', categoryId, status = 'ACTIVE', page = 1, size = 50, sort = 'name' } = {}) {
-  const params = new URLSearchParams({ keyword, status, page: String(page), size: String(size), sort });
+export function listProducts({ keyword = '', categoryId, status = 'ACTIVE', page = 1, size = 50, limit, offset, sort = 'name' } = {}) {
+  const params = new URLSearchParams({ keyword, status, sort });
+  if (limit != null || offset != null) {
+    params.set('limit', String(limit ?? size));
+    params.set('offset', String(offset ?? 0));
+  } else {
+    params.set('page', String(page));
+    params.set('size', String(size));
+  }
   if (categoryId) params.set('categoryId', String(categoryId));
   return apiRequest(`/products?${params}`);
 }

@@ -9,6 +9,7 @@ from app.core.query_schemas import DatePageFilters
 SalesId = Annotated[int, Field(gt=0, le=9223372036854775807)]
 Money = Annotated[Decimal, Field(ge=0, max_digits=12, decimal_places=2, allow_inf_nan=False)]
 OrderStatus = Literal["PENDING", "PAID", "CANCELLED"]
+SalesOrderSort = Literal["-createdAt", "createdAt", "totalAmount", "-totalAmount", "orderCode", "-orderCode", "status", "-status"]
 PaymentMethod = Literal["CASH", "BANK_TRANSFER", "CARD", "OTHER"]
 
 
@@ -24,6 +25,7 @@ class SalesOrderFilters(DatePageFilters):
     status: OrderStatus | None = None
     keyword: str | None = Field(default=None, max_length=200)
     customerId: SalesId | None = None
+    sort: SalesOrderSort = "-createdAt"
 
 
 class CancelOrderInput(BaseModel):
