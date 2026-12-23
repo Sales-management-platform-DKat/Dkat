@@ -218,3 +218,54 @@ Chỉ đơn WAITING_STOCK/READY/NOTIFIED còn UNPAID được thanh toán; tổn
 Ngoài cửa hàng trả 404 PREORDER_NOT_FOUND, ngoài chi nhánh có quyền trả 403; danh sách tự giới hạn theo quyền. Ba API này cần token và không dùng limiter của API tạo đơn công khai.
 
 Thử nhanh: import `samples/pbi121-preorder-admin.postman_collection.json`, điền `accessToken` và `preorderId` của đơn UNPAID trên database kiểm thử, rồi chạy thư mục PreorderAdmin. Collection đọc kho trước/sau, thanh toán và thử gọi lặp. Chạy bộ test MySQL riêng bằng `.\scripts\test_pbi121_mysql.ps1` từ backend để kiểm tra thêm phân quyền, FIFO, dữ liệu cũ, thông báo, rollback và thanh toán đồng thời.
+
+## Hoàn đơn bán đã thanh toán PBI 122
+
+1. Dùng schema mới hoặc migration 05 (`sales_orders.cancel_reason`, `cancelled_at`) và schema kho của PBI 74/75. PBI 122 không thêm migration. Tài khoản backend cần SELECT, UPDATE trên sales_orders/payments, INSERT/UPDATE trên inventory và INSERT trên inventory_movements; quyền khóa dòng dùng lại từ API thanh toán.
+2. Đăng nhập OWNER hoặc MANAGER được phân công chi nhánh. Trong Swagger gọi `POST /sales-orders/{order_id}/refund` với `{"reason":"Khách trả toàn bộ hàng"}`. Lý do được cắt khoảng trắng đầu/cuối, bắt buộc có nội dung và tối đa 255 ký tự. API hoàn toàn bộ đơn; gửi thêm amount/items bị từ chối.
+3. HTTP 200 trả đơn CANCELLED, cancelReason/cancelledAt và các payment SUCCESS đã thành REFUNDED. paidAt, dòng hàng, ID thanh toán, phương thức, số tiền và thông tin xác nhận ban đầu được giữ lại. Lịch sử FAILED/PENDING giữ nguyên. Đây là ghi nhận hoàn trong hệ thống; cửa hàng thực hiện hoàn tiền cho khách bên ngoài.
+
+Trong cùng transaction: khóa đơn và inventory theo variant_id tăng dần, cập nhật thanh toán, cộng đúng lượng đã bán về chi nhánh gốc, ghi ADJUSTMENT dương với note `Hoàn đơn <mã>`, referenceType SALES_ORDER, referenceId và createdBy của người hoàn, rồi cập nhật trạng thái/lý do/thời điểm. Không xóa dòng đơn hay thanh toán. Đơn CANCELLED và payment REFUNDED được loại khỏi phép tính doanh thu theo trạng thái PAID/SUCCESS.
+
+PENDING, CANCELLED hoặc hoàn lần hai trả 409 ORDER_NOT_PAID. Lịch sử thanh toán thiếu SUCCESS, đã có REFUNDED hoặc tổng SUCCESS khác totalAmount trả 409 ORDER_PAYMENT_INCONSISTENT để kiểm tra lại dữ liệu. Kho vượt giới hạn INT trả 409 STOCK_LIMIT_EXCEEDED và hoàn tác cả đơn. SQL lỗi trả 503 và rollback thanh toán, kho, movement, trạng thái đơn. Đơn có biến thể ngừng hoạt động vẫn hoàn theo snapshot; inventory cũ bị thiếu được tạo ở mức 0 rồi cộng lượng trả. Lượng giữ chỗ preorder giữ nguyên. EMPLOYEE trả 403; MANAGER ngoài chi nhánh trả 403; ngoài cửa hàng trả 404.
+
+Thử nhanh trên database kiểm thử: import `samples/pbi122-sales-refund.postman_collection.json`, điền accessToken OWNER/MANAGER và orderId của đơn PAID hợp lệ rồi chạy SalesRefund theo thứ tự. Collection kiểm tra kho trước/sau, movement, lịch sử và việc hoàn lần hai bị chặn. Chạy `.\scripts\test_pbi122_mysql.ps1` từ backend để kiểm tra thêm phân quyền, các phương thức thanh toán, dữ liệu cũ, rollback SQL, tràn kho và yêu cầu đồng thời.
+
+## Phân bổ FIFO PBI 129
+
+1. Database mới dùng `database/01_schema.sql`. Database cũ chạy `database/07_preorder_fifo_expiry.sql` để thêm `preorders.expires_at` (nullable, chạy lại được). Các đơn READY cũ giữ nguyên mốc thời gian hiện có.
+2. Cấu hình `PREORDER_READY_DAYS=7` trong `.env` nếu cần đổi hạn nhận hàng (số nguyên 1–365); khởi động lại backend sau khi sửa. API danh sách/chi tiết đặt trước trả thêm `expiresAt` theo UTC, null khi chưa có hạn nhận.
+3. Chạy `.\scripts\test_pbi129_mysql.ps1` từ backend để kiểm thử trên MySQL riêng. Script mô phỏng schema cũ, chạy migration hai lần, rồi kiểm tra FIFO, ngày hết hạn, chạy lặp, rollback và đồng thời. Kịch bản chính in kết quả: quỹ 6 → A nhận 2 READY, B nhận 3 READY, C nhận 1 WAITING_STOCK; chạy lại cấp thêm 0.
+
+Hàm lõi `app/modules/preorders/services/allocation.py::allocate_preorders(connection, branch_id, variant_id)` dùng transaction READ COMMITTED do bên gọi quản lý, không tự commit:
+
+```python
+with engine.execution_options(isolation_level="READ COMMITTED").begin() as db:
+    result = allocate_preorders(db, branch_id=1, variant_id=1)
+# Sau commit mới dùng result.ready_preorder_ids cho công việc bên ngoài transaction.
+```
+
+Quỹ = inventory.quantity trừ tổng allocated_quantity của WAITING_STOCK/READY/NOTIFIED. Chỉ cấp phần còn thiếu cho WAITING_STOCK, theo created_at tăng dần, hòa thì preorder_id. Mọi dòng đủ mới chuyển READY, đặt ready_at bằng UTC của database và expires_at = ready_at + số ngày cấu hình. Không đổi inventory.quantity, không ghi movement, không đổi thanh toán. READY/NOTIFIED giữ nguyên phân bổ và thời hạn; các đơn đóng không giữ quỹ. Nếu dữ liệu cũ đã giữ nhiều hơn tồn thực, hàm báo RESERVATION_EXCEEDS_STOCK để kiểm tra lại kho.
+
+Thứ tự khóa dùng chung: inventory → parent preorder → item; nhiều inventory phải khóa trước theo variant_id tăng dần, các parent theo FIFO. Hàm trả AllocationResult với lượng giữ sẵn, lượng cấp thêm, quỹ còn, thay đổi từng dòng và các ID vừa READY. Người gọi phải rollback transaction khi có lỗi; không gửi thông báo trước commit. Các chức năng hủy/nhận hàng sau này cần dùng cùng quy tắc khóa để thay đổi phân bổ.
+
+Hook nhập kho hiện có gọi `allocate_imported_preorders(branch_id, variant_ids)`: khóa trước toàn bộ inventory theo thứ tự, phân bổ cả lô trong một transaction riêng sau commit nhập kho, rồi trả danh sách ID vừa READY. Nếu hook lỗi, nhập kho vẫn đã commit và lỗi được ghi log; phân bổ rollback toàn bộ. PBI 130 xử lý gửi thông báo và các điểm tích hợp bổ sung; job hết hạn thuộc PBI 140.
+
+## Hủy và hết hạn đơn đặt trước PBI 140
+
+- Database hiện có chạy `database/08_preorder_cancellation.sql` sau migration 07 trước khi cập nhật backend. Database mới dùng `database/01_schema.sql`.
+- `POST /preorders/{id}/cancel` nhận `{"reason":"Khách không nhận hàng"}` và trả chi tiết đơn `CANCELLED` kèm `cancelReason` và `cancelledAt`. Với đơn `PAID`, thực hiện hoàn tiền bên ngoài trước khi gọi API để ghi nhận `REFUNDED`. Đơn đã hoàn tất hoặc đã hủy trả `409 PREORDER_NOT_CANCELLABLE`.
+- Backend quét mỗi giờ để chuyển đơn `READY`/`NOTIFIED` đã quá `expires_at` sang `EXPIRED`, giữ nguyên trạng thái thanh toán. Có thể chạy một lượt từ `backend` bằng `python -m app.workers.preorder_expiry`.
+- Hủy và hết hạn giải phóng hàng giữ chỗ rồi phân bổ lại FIFO trong cùng transaction. Tồn vật lý giữ nguyên. Đơn vừa `READY` đi qua luồng thông báo sau commit.
+
+Thử với `samples/pbi140-preorder-cancel-expiry.postman_collection.json` trên database kiểm thử. Tạo hai đơn cùng SKU đang hết hàng, rồi nhập vừa đủ cho đơn đầu. Chạy thư mục hủy theo hướng dẫn trong collection. Với kịch bản hết hạn, chuẩn bị cặp khác, đặt `expires_at` của đơn thử đầu về quá khứ và chạy một lượt job trước khi chạy thư mục kiểm tra hết hạn.
+
+## Nhập kho từ CSV PBI 147
+
+Trong Swagger, gọi `POST /inventory/import-csv?branchId=<id>&dryRun=true` và chọn file ở trường multipart `file`. API dùng cùng quyền nhập kho với `/inventory/import`. CSV UTF-8 có thể có BOM, phân cách bằng dấu phẩy và cần đủ ba cột `sku,quantity,note`. Giới hạn 1.000 dòng dữ liệu và 5 MiB. Dòng trống được bỏ qua, số dòng trong kết quả tính từ tiêu đề.
+
+- `dryRun=true` trả HTTP 200 cùng `rows` hợp lệ, `errors` và cờ `valid`. API mặc định chạy chế độ kiểm tra.
+- `dryRun=false` trả HTTP 201 cùng `items` chứa movement và số tồn trước/sau theo SKU. Mỗi SKU trùng trong file được cộng dồn. Ghi chú của các dòng cùng SKU được nối theo thứ tự xuất hiện và lưu tối đa 255 ký tự trong movement. FIFO và thông báo chạy sau khi lô nhập đã commit.
+- File có lỗi khi nhập thật trả HTTP 422 với `detail.code=INVALID_STOCK_CSV` và `detail.errors` theo số dòng. Toàn bộ lô được hoàn tác nếu ghi dữ liệu thất bại.
+
+File `data/sample-import.csv` dùng 20 SKU từ `data/sample-products.csv`. Trên database kiểm thử, nhập danh mục mẫu một lần qua `/products/import-csv` trước khi dùng file nhập kho, hoặc thay cột `sku` bằng SKU đã có trong cửa hàng. Kiểm tra với `dryRun=true` rồi đổi sang `false` khi `valid=true`.
