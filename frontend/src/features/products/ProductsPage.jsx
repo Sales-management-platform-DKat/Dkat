@@ -59,6 +59,11 @@ export default function ProductsPage({ branchId, branch, role = 'OWNER' }) {
   const [query, setQuery] = useState('');
   const [search, setSearch] = useState('');
   const [categoryFilter, setCategoryFilter] = useState('');
+  const [statusFilter, setStatusFilter] = useState('ACTIVE');
+  const [sort, setSort] = useState('name');
+  const [page, setPage] = useState(1);
+  const [pageSize, setPageSize] = useState(25);
+  const [hasNextPage, setHasNextPage] = useState(false);
   const [products, setProducts] = useState([]);
   const [categories, setCategories] = useState([]);
   const [stock, setStock] = useState([]);
@@ -73,7 +78,13 @@ export default function ProductsPage({ branchId, branch, role = 'OWNER' }) {
   const [showCategories, setShowCategories] = useState(false);
 
   const flatCategories = useMemo(() => flattenCategories(categories), [categories]);
-  useEffect(() => { const timer = setTimeout(() => setSearch(query.trim()), 250); return () => clearTimeout(timer); }, [query]);
+  useEffect(() => {
+    const timer = setTimeout(() => {
+      setSearch(query.trim());
+      setPage(1);
+    }, 250);
+    return () => clearTimeout(timer);
+  }, [query]);
 
   async function loadCategories() {
     const rows = await listCategories();
@@ -83,23 +94,57 @@ export default function ProductsPage({ branchId, branch, role = 'OWNER' }) {
   async function reload(term = search) {
     setLoading(true);
     setLoadError(null);
+    const requestSize = pageSize < 100 ? pageSize + 1 : 100;
     const results = await Promise.allSettled([
-      listProducts({ keyword: term, categoryId: categoryFilter || undefined, page: 1, size: 100, sort: 'name' }),
+      listProducts({
+        keyword: term,
+        categoryId: categoryFilter || undefined,
+        status: statusFilter,
+        limit: requestSize,
+        offset: (page - 1) * pageSize,
+        sort,
+      }),
       listCategories(),
       branchId ? listInventory({ branchId, size: 100 }) : Promise.resolve([]),
     ]);
     const failed = results.find((result) => result.status === 'rejected');
     if (failed) {
       setProducts([]);
+      setHasNextPage(false);
       setLoadError(failed.reason);
     } else {
-      setProducts(Array.isArray(results[0].value) ? results[0].value : []);
+      const fetched = Array.isArray(results[0].value) ? results[0].value : [];
+      const more = pageSize < 100 ? fetched.length > pageSize : fetched.length === 100;
+      setHasNextPage(more);
+      setProducts(pageSize < 100 ? fetched.slice(0, pageSize) : fetched);
       setCategories(Array.isArray(results[1].value) ? results[1].value : []);
       setStock(Array.isArray(results[2].value) ? results[2].value : []);
     }
     setLoading(false);
   }
-  useEffect(() => { reload(); }, [search, branchId, categoryFilter]);
+  useEffect(() => { reload(); }, [search, branchId, categoryFilter, statusFilter, sort, page, pageSize]);
+
+  function toggleColumnSort(field) {
+    setPage(1);
+    setSort((current) => (current === field ? `-${field}` : field));
+  }
+
+  function sortIndicator(field) {
+    if (sort === field) return ' ↑';
+    if (sort === `-${field}`) return ' ↓';
+    return ' ↕';
+  }
+
+  function resetFilters() {
+    setQuery('');
+    setSearch('');
+    setCategoryFilter('');
+    setStatusFilter('ACTIVE');
+    setSort('name');
+    setPage(1);
+  }
+
+  const hasActiveFilters = Boolean(query.trim() || categoryFilter || statusFilter !== 'ACTIVE' || sort !== 'name');
 
   async function openDetail(productId) {
     setSelectedId(productId); setDetail(null); setImageFailed(false);
@@ -141,11 +186,27 @@ export default function ProductsPage({ branchId, branch, role = 'OWNER' }) {
 
   return <>
     <div className="toolbar product-toolbar">
-      <input aria-label={t('Tìm sản phẩm')} placeholder={t('Tìm theo tên hoặc SKU')} value={query} onChange={(event) => setQuery(event.target.value)} />
-      <select aria-label={t('Danh mục')} value={categoryFilter} onChange={(event) => setCategoryFilter(event.target.value)}>
+      <div className="product-search-box">
+        <input aria-label={t('Tìm sản phẩm')} placeholder={t('Tìm theo tên, mã SP hoặc SKU')} value={query} onChange={(event) => setQuery(event.target.value)} />
+        {query && <button type="button" className="product-search-clear" aria-label={t('Xóa tìm kiếm')} onClick={() => setQuery('')}>×</button>}
+      </div>
+      <select aria-label={t('Danh mục')} value={categoryFilter} onChange={(event) => { setCategoryFilter(event.target.value); setPage(1); }}>
         <option value="">{t('Tất cả danh mục')}</option>
         {flatCategories.map((category) => <option key={category.categoryId} value={category.categoryId}>{'— '.repeat(category.depth)}{category.name}</option>)}
       </select>
+      <select aria-label={t('Trạng thái sản phẩm')} value={statusFilter} onChange={(event) => { setStatusFilter(event.target.value); setPage(1); }}>
+        <option value="ACTIVE">{t('Đang bán')}</option>
+        <option value="INACTIVE">{t('Ngừng bán')}</option>
+      </select>
+      <select aria-label={t('Sắp xếp')} value={sort} onChange={(event) => { setSort(event.target.value); setPage(1); }}>
+        <option value="name">{t('Tên A → Z')}</option>
+        <option value="-name">{t('Tên Z → A')}</option>
+        <option value="-createdAt">{t('Mới nhất')}</option>
+        <option value="createdAt">{t('Cũ nhất')}</option>
+        <option value="price">{t('Giá tăng dần')}</option>
+        <option value="-price">{t('Giá giảm dần')}</option>
+      </select>
+      {hasActiveFilters && <button type="button" className="btn outline" onClick={resetFilters}>{t('Xóa bộ lọc')}</button>}
       {canEdit && <button className="btn primary" onClick={() => setProductDialog({})}>{t('+ Thêm sản phẩm')}</button>}
       {canEdit && <button className="btn outline" onClick={() => setShowCategories(true)}>{t('Danh mục')}</button>}
       <span className="muted small">{products.length} {t('sản phẩm')}</span>
@@ -177,17 +238,30 @@ export default function ProductsPage({ branchId, branch, role = 'OWNER' }) {
         : loadError ? <section className="panel"><ErrorState error={loadError} onRetry={() => reload()} /></section>
           : !products.length ? <section className="panel"><EmptyState title={t('Chưa có sản phẩm')} description={query ? t('Thử từ khóa tìm kiếm khác.') : canEdit ? t('Bắt đầu bằng việc tạo danh mục, sau đó thêm sản phẩm và biến thể.') : t('Sản phẩm của cửa hàng sẽ xuất hiện tại đây.')}
             action={canEdit && !query && <button className="btn primary" onClick={() => setProductDialog({})}>{t('+ Thêm sản phẩm')}</button>} /></section>
-            : <section className="panel"><div className="table-wrap"><table><thead><tr><th>{t('Ảnh')}</th><th>{t('Sản phẩm')}</th><th>SKU</th><th>{t('Danh mục')}</th><th>{t('Giá bán')}</th><th>{t('Tồn khả dụng')}</th><th>{t('Thao tác')}</th></tr></thead><tbody>
+            : <section className="panel"><div className="table-wrap"><table><thead><tr><th>{t('Ảnh')}</th><th><button type="button" className="sort-th-btn" onClick={() => toggleColumnSort('name')}>{t('Sản phẩm')}<span aria-hidden="true">{sortIndicator('name')}</span></button></th><th>SKU</th><th>{t('Danh mục')}</th><th><button type="button" className="sort-th-btn" onClick={() => toggleColumnSort('price')}>{t('Giá bán')}<span aria-hidden="true">{sortIndicator('price')}</span></button></th><th>{t('Tồn khả dụng')}</th><th>{t('Thao tác')}</th></tr></thead><tbody>
               {products.flatMap((product) => (product.variants.length ? product.variants : [null]).map((variant, index) => <tr key={`${product.product_id}-${variant?.variant_id || 'empty'}`} className="clickable" onClick={() => openDetail(product.product_id)}>
                 <td>{index === 0 && (product.image_url ? <img className="product-table-image" src={apiAssetUrl(product.image_url)} alt="" loading="lazy" onError={(event) => { event.currentTarget.hidden = true; }} /> : <span className="product-table-image-placeholder" aria-label={t('Chưa có ảnh')}>◇</span>)}</td>
-                <td><b>{product.name}</b><small className="block muted">{variant ? variant.variant_name : product.product_code}</small></td>
+                <td><b>{product.name}</b><small className="block muted">{variant ? `${product.product_code} · ${variant.variant_name}` : product.product_code}</small></td>
                 <td>{variant?.sku || <span className="muted">{t('Chưa có biến thể')}</span>}</td>
                 <td>{categoryName(product.category_id)}</td>
                 <td>{variant ? formatCurrency(Number(variant.price)) : '—'}</td>
                 <td>{variant ? stockCell(variant.variant_id) : '—'}</td>
                 <td><button className="link" onClick={(event) => { event.stopPropagation(); openDetail(product.product_id); }}>{t('Chi tiết')}</button></td>
               </tr>))}
-            </tbody></table></div></section>}
+            </tbody></table></div>
+            <div className="product-pagination">
+              <div className="actions">
+                <select aria-label={t('Số dòng mỗi trang')} value={pageSize} onChange={(event) => { setPageSize(Number(event.target.value)); setPage(1); }}>
+                  {[25, 50, 100].map((size) => <option key={size} value={size}>{size} / {t('Trang')}</option>)}
+                </select>
+                <span className="muted small">{t('Trang')} {page}</span>
+              </div>
+              <div className="actions">
+                <button type="button" className="btn outline" disabled={page <= 1 || loading} onClick={() => setPage((p) => Math.max(1, p - 1))}>{t('Trang trước')}</button>
+                <button type="button" className="btn outline" disabled={!hasNextPage || loading} onClick={() => setPage((p) => p + 1)}>{t('Trang sau')}</button>
+              </div>
+            </div>
+            </section>}
 
     {productDialog !== null && <ProductForm product={productDialog?.productId ? productDialog : null} categories={categories} isOwner={isOwner}
       canWriteStock={canEdit} branch={branch} t={t} onClose={() => setProductDialog(null)}

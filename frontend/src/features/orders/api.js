@@ -1,7 +1,7 @@
 import { apiRequest } from '../../auth-client.js';
 
-export function listSalesOrders({ branchId, status, keyword = '', page = 1, size = 50 } = {}) {
-  const params = new URLSearchParams({ page: String(page), size: String(size) });
+export function listSalesOrders({ branchId, status, keyword = '', sort = '-createdAt', page = 1, size = 50 } = {}) {
+  const params = new URLSearchParams({ page: String(page), size: String(size), sort });
   if (branchId) params.set('branchId', String(branchId));
   if (status) params.set('status', status);
   if (keyword) params.set('keyword', keyword);

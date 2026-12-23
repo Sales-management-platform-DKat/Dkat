@@ -22,7 +22,7 @@ class Product(BaseModel):
 
 ProductId = Annotated[int, Field(gt=0, le=9223372036854775807)]
 ProductStatus = Literal["ACTIVE", "INACTIVE"]
-ProductSort = Literal["id", "-id", "name", "-name", "createdAt", "-createdAt"]
+ProductSort = Literal["id", "-id", "name", "-name", "createdAt", "-createdAt", "price", "-price"]
 AttributeDataType = Literal["TEXT", "NUMBER", "BOOLEAN"]
 
 

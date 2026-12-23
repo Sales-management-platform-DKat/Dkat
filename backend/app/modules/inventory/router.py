@@ -93,6 +93,7 @@ def get_inventory(
     branch_id: InventoryId | None = Query(default=None, alias="branchId"),
     keyword: str | None = Query(default=None, max_length=200),
     low_stock: bool = Query(default=False, alias="lowStock"),
+    active_only: bool = Query(default=False, alias="activeOnly"),
     page: int = Query(default=1, ge=1, le=21474836),
     size: int = Query(default=50, ge=1, le=100),
 ) -> list[InventoryItem]:
@@ -105,7 +106,7 @@ def get_inventory(
             branches = [branch_id]
         return list_inventory(
             db, actor.store_id, branches, keyword=keyword, low_stock=low_stock,
-            limit=size, offset=(page - 1) * size,
+            active_only=active_only, limit=size, offset=(page - 1) * size,
         )
     except SQLAlchemyError as exc:
         raise database_error(exc, log=logger) from None

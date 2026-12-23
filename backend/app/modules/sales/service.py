@@ -18,6 +18,16 @@ from app.modules.sales.schemas import (
 
 MAX_ORDER_AMOUNT = Decimal("9999999999.99")
 VIETNAM_TIME = timezone(timedelta(hours=7))
+ORDER_SORT = {
+    "-createdAt": "o.created_at DESC, o.sales_order_id DESC",
+    "createdAt": "o.created_at ASC, o.sales_order_id ASC",
+    "totalAmount": "o.total_amount ASC, o.sales_order_id DESC",
+    "-totalAmount": "o.total_amount DESC, o.sales_order_id DESC",
+    "orderCode": "o.order_code ASC, o.sales_order_id ASC",
+    "-orderCode": "o.order_code DESC, o.sales_order_id DESC",
+    "status": "o.status ASC, o.created_at DESC, o.sales_order_id DESC",
+    "-status": "o.status DESC, o.created_at DESC, o.sales_order_id DESC",
+}
 ORDER_SELECT = """
     SELECT o.sales_order_id AS salesOrderId, o.order_code AS orderCode,
            o.branch_id AS branchId, b.name AS branchName,
@@ -62,11 +72,21 @@ def list_sales_orders(db: Connection, actor: Actor, filters: SalesOrderFilters) 
             params[name] = value
     keyword = (filters.keyword or "").strip()
     if keyword:
-        conditions.append("(o.order_code LIKE :keyword ESCAPE '!' OR c.full_name LIKE :keyword ESCAPE '!')")
+        conditions.append(
+            "(o.order_code LIKE :keyword ESCAPE '!' "
+            "OR c.full_name LIKE :keyword ESCAPE '!' "
+            "OR c.phone LIKE :keyword ESCAPE '!' "
+            "OR u.full_name LIKE :keyword ESCAPE '!' "
+            "OR EXISTS (SELECT 1 FROM sales_order_items AS soi "
+            "WHERE soi.sales_order_id = o.sales_order_id "
+            "AND (soi.product_name_snapshot LIKE :keyword ESCAPE '!' "
+            "OR soi.sku_snapshot LIKE :keyword ESCAPE '!')))"
+        )
         params["keyword"] = "%" + keyword.replace("!", "!!").replace("%", "!%").replace("_", "!_") + "%"
+    order_by = ORDER_SORT[filters.sort]
     rows = db.execute(
         text(ORDER_SELECT + " WHERE " + " AND ".join(conditions) +
-             " ORDER BY o.created_at DESC, o.sales_order_id DESC LIMIT :limit OFFSET :offset"
+             f" ORDER BY {order_by} LIMIT :limit OFFSET :offset"
         ).bindparams(bindparam("branches", expanding=True)),
         params,
     ).mappings()

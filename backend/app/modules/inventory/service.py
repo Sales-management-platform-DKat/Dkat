@@ -14,21 +14,70 @@ AVAILABLE = "CAST(i.quantity AS SIGNED) - COALESCE(reservations.reserved, 0)"
 OPEN_PREORDER_STATUSES = "'WAITING_STOCK', 'READY', 'NOTIFIED'"
 
 
+def _escape_like(value: str) -> str:
+    return value.replace("!", "!!").replace("%", "!%").replace("_", "!_")
+
+
 def list_inventory(
     db: Connection, store_id: int, branch_ids: list[int], *,
     variant_id: int | None = None, keyword: str | None = None,
-    low_stock: bool = False, limit: int = 50, offset: int = 0,
+    low_stock: bool = False, active_only: bool = False,
+    limit: int = 50, offset: int = 0,
 ) -> list[InventoryItem]:
     if not branch_ids:
         return []
 
     term = (keyword or "").strip()
-    pattern = "%" + term.replace("!", "!!").replace("%", "!%").replace("_", "!_") + "%"
+    tokens = [tok for tok in term.split() if tok][:5]
+
+    where_clauses = ["i.branch_id IN :branches"]
+    params: dict = {
+        "store": store_id, "branches": branch_ids, "limit": limit, "offset": offset,
+    }
+    if variant_id is not None:
+        where_clauses.append("i.variant_id = :variant")
+        params["variant"] = variant_id
+    if active_only:
+        where_clauses.append("p.status = 'ACTIVE' AND v.status = 'ACTIVE'")
+    if low_stock:
+        where_clauses.append(f"({AVAILABLE}) < :threshold")
+        params["threshold"] = LOW_STOCK_THRESHOLD
+
+    for idx, tok in enumerate(tokens):
+        key = f"tok_{idx}"
+        params[key] = f"%{_escape_like(tok)}%"
+        where_clauses.append(
+            f"(v.sku LIKE :{key} ESCAPE '!' "
+            f"OR v.barcode LIKE :{key} ESCAPE '!' "
+            f"OR p.product_code LIKE :{key} ESCAPE '!' "
+            f"OR p.name LIKE :{key} ESCAPE '!' "
+            f"OR v.variant_name LIKE :{key} ESCAPE '!')"
+        )
+
+    if term:
+        params["exact_term"] = term
+        params["prefix_term"] = f"{_escape_like(term)}%"
+        order_by = (
+            "CASE "
+            "WHEN v.sku = :exact_term OR v.barcode = :exact_term OR p.product_code = :exact_term THEN 0 "
+            "WHEN v.sku LIKE :prefix_term ESCAPE '!' OR p.product_code LIKE :prefix_term ESCAPE '!' THEN 1 "
+            "WHEN p.name LIKE :prefix_term ESCAPE '!' THEN 2 "
+            "ELSE 3 END, "
+            f"CASE WHEN ({AVAILABLE}) > 0 THEN 0 ELSE 1 END, "
+            "p.name ASC, i.variant_id ASC"
+        )
+    elif active_only:
+        order_by = f"CASE WHEN ({AVAILABLE}) > 0 THEN 0 ELSE 1 END, p.name ASC, i.variant_id ASC"
+    else:
+        order_by = "i.branch_id, i.variant_id"
+
     rows = db.execute(
         text(f"""
             SELECT b.branch_id AS branchId, b.name AS branchName,
                    p.product_id AS productId, p.name AS productName,
-                   v.variant_id AS variantId, v.variant_name AS variantName, v.sku,
+                   p.product_code AS productCode, p.image_url AS imageUrl,
+                   v.variant_id AS variantId, v.variant_name AS variantName,
+                   v.sku, v.barcode, v.price,
                    i.quantity, COALESCE(reservations.reserved, 0) AS reserved,
                    {AVAILABLE} AS available, i.updated_at AS updatedAt
             FROM inventory AS i
@@ -41,24 +90,15 @@ def list_inventory(
                 JOIN preorder_items AS item ON item.preorder_id = po.preorder_id
                 WHERE po.branch_id IN :branches
                   AND po.status IN ({OPEN_PREORDER_STATUSES})
-                  AND (:variant IS NULL OR item.variant_id = :variant)
+                  {"AND item.variant_id = :variant" if variant_id is not None else ""}
                 GROUP BY po.branch_id, item.variant_id
             ) AS reservations ON reservations.branch_id = i.branch_id
                              AND reservations.variant_id = i.variant_id
-            WHERE i.branch_id IN :branches
-              AND (:variant IS NULL OR i.variant_id = :variant)
-              AND (:pattern IS NULL OR v.sku LIKE :pattern ESCAPE '!'
-                   OR v.variant_name LIKE :pattern ESCAPE '!'
-                   OR p.name LIKE :pattern ESCAPE '!')
-              AND (NOT :low_stock OR ({AVAILABLE}) < :threshold)
-            ORDER BY i.branch_id, i.variant_id
+            WHERE {" AND ".join(where_clauses)}
+            ORDER BY {order_by}
             LIMIT :limit OFFSET :offset
         """).bindparams(bindparam("branches", expanding=True)),
-        {
-            "store": store_id, "branches": branch_ids, "variant": variant_id,
-            "pattern": pattern if term else None, "low_stock": low_stock,
-            "threshold": LOW_STOCK_THRESHOLD, "limit": limit, "offset": offset,
-        },
+        params,
     ).mappings()
     return [InventoryItem.model_validate(row) for row in rows]
 

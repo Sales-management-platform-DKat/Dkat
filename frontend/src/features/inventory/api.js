@@ -1,10 +1,11 @@
 import { apiRequest } from '../../auth-client.js';
 
-export function listInventory({ branchId, keyword = '', page = 1, size = 100, lowStock = false } = {}) {
+export function listInventory({ branchId, keyword = '', page = 1, size = 100, lowStock = false, activeOnly = false, signal } = {}) {
   const params = new URLSearchParams({ page: String(page), size: String(size), lowStock: String(lowStock) });
   if (branchId) params.set('branchId', String(branchId));
   if (keyword) params.set('keyword', keyword);
-  return apiRequest(`/inventory?${params}`);
+  if (activeOnly) params.set('activeOnly', 'true');
+  return apiRequest(`/inventory?${params}`, signal ? { signal } : undefined);
 }
 
 export function listInventoryMovements(filters = {}) {
