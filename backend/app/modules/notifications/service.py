@@ -138,6 +138,7 @@ async def ready_template_data(preorder: dict) -> dict:
     return {
         "customer_name": preorder["customer_name"] or "",
         "preorder_code": preorder["code"],
+        "store_name": preorder.get("store_name"),
         "branch_name": preorder["branch_name"],
         "branch_address": preorder["branch_address"],
         "contact_phone": preorder["branch_phone"] or settings.STORE_CONTACT_PHONE or None,

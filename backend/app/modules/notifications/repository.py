@@ -42,8 +42,9 @@ async def load_preorder(preorder_id: int) -> dict | None:
         SELECT p.preorder_id, p.preorder_code AS code, p.customer_name, p.customer_phone AS phone,
                p.customer_email AS email, p.total_amount, p.status, p.branch_id, b.store_id,
                p.payment_status, p.ready_at, p.expires_at,
-               b.name AS branch_name, b.address AS branch_address, b.phone AS branch_phone
+               s.name AS store_name, b.name AS branch_name, b.address AS branch_address, b.phone AS branch_phone
         FROM preorders p JOIN branches b ON b.branch_id = p.branch_id
+        JOIN stores s ON s.store_id = b.store_id
         WHERE p.preorder_id = :id""", {"id": preorder_id})
 
 
