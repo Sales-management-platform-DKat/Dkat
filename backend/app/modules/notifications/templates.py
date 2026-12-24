@@ -128,7 +128,7 @@ def render_template(template_type: str, data: dict) -> RenderedTemplate:
 
     data = {
         "customer_name": "Nguyễn Văn Ấn", "preorder_code": "PD-261124-ABC",
-        "branch_name": "Chi nhánh Quận 1", "branch_address": "12 Lê Lợi, Q.1", "contact_phone": "028 3822 1001",
+        "store_name": "Khang Test", "branch_name": "Chi nhánh Quận 1", "branch_address": "12 Lê Lợi, Q.1", "contact_phone": "028 3822 1001",
         "hold_until": datetime  (Vietnam local time),
         "items": [{"name": "Áo sơ mi - Xanh M", "sku": "SP-02-XM", "quantity": 2, "unit_price": 250000, "line_total": 500000}],
         "total_amount": 500000,
@@ -143,52 +143,68 @@ def render_template(template_type: str, data: dict) -> RenderedTemplate:
     deadline = f"{d['hold_until']:%H:%M} ngày {d['hold_until']:%d/%m/%Y}"
     deadline_short = f"{d['hold_until']:%H:%M %d/%m}"
     paid = template_type == TEMPLATE_READY_PAID
-    contact_text = phone or f"{branch} ({address})"
-
+    store = " ".join((d.get("store_name") or "").split()) or "DKat"
+    title = "Sản phẩm bạn đặt trước đã có hàng"
+    subject = f"[{_cut(store, 30)}] {title}"
+    payment = "đã thanh toán" if paid else "chưa thanh toán"
+    total = _money(d["total_amount"])
+    location = f"{branch} ({address})" if address else branch
+    contact = f"Điện thoại: {phone}" if phone else ""
+    instructions = (
+        "Bạn có thể nhận hàng tại cửa hàng hoặc liên hệ với cửa hàng để sắp xếp giao tận nơi."
+        if paid else "Bạn có thể thanh toán khi nhận hàng tại cửa hàng."
+    )
+    intro = f"{store} đã chuẩn bị xong đơn đặt trước của bạn."
+    hold = f"Cửa hàng giữ hàng cho bạn đến {deadline}."
     lines = [f"  - {i['name']} (SKU {i['sku']}) x {i['quantity']}: {_money(i['line_total'])}" for i in items]
-    lines = lines or ["  (không có thông tin sản phẩm)"]
-    product_block = "Sản phẩm:\n" + "\n".join(lines) + f"\nTổng tiền: {_money(d['total_amount'])} ({'đã thanh toán' if paid else 'chưa thanh toán'})"
-    if paid:
-        subject = f"[DKat] Đơn {code} đã sẵn sàng - chọn nhận tại cửa hàng hoặc giao tận nơi"
-        body = (
-            f"Xin chào {name},\n\nĐơn đặt trước {code} của bạn đã được thanh toán và hàng đã sẵn sàng.\n\n{product_block}\n\n"
-            f"Vui lòng liên hệ {contact_text} để chọn cách nhận hàng:\n"
-            f"  - Nhận tại cửa hàng: {branch} - {address}\n  - Giao tận nơi\n\n"
-            f"Hàng được giữ cho bạn đến {deadline}.\n\nTrân trọng,\nDKat"
-        )
-    else:
-        subject = f"[DKat] Hàng đã về - đơn {code}: mời đến mua trước {d['hold_until']:%d/%m}"
-        body = (
-            f"Xin chào {name},\n\nHàng trong đơn đặt trước {code} đã có tại {branch}.\n\n{product_block}\n\n"
-            f"Mời bạn đến {branch} ({address}) để thanh toán và nhận hàng trước {deadline}. "
-            f"Sau thời hạn này đơn hết hiệu lực và hàng được nhường cho khách khác.\n"
-            f"Liên hệ: {contact_text}.\n\nTrân trọng,\nDKat"
-        )
+    products = "\n".join(lines) or "Chưa có thông tin sản phẩm."
+    body = (
+        f"Xin chào {name},\n\n{intro}\nMã đơn: {code}\n\nSản phẩm:\n{products}\n"
+        f"Tổng tiền: {total} ({payment})\n\n{instructions}\n{hold}\n\n"
+        f"Nơi nhận hàng: {location}\n" + (f"{contact}\n" if contact else "") + f"\nTrân trọng,\n{store}"
+    )
 
-    e = html.escape  # customer name and product names come from user input
+    e = html.escape
+    cell = "padding:12px 0;border-bottom:1px solid #dce4e6;vertical-align:top"
     rows = "".join(
-        f"<tr><td>{e(i['name'])}</td><td>{e(i['sku'])}</td><td style='text-align:right'>{int(i['quantity'])}</td>"
-        f"<td style='text-align:right'>{_money(i['line_total'])}</td></tr>"
+        f'<tr><td style="{cell};overflow-wrap:anywhere">{e(i["name"])}<br>'
+        f'<span style="color:#51616a;font-size:13px">SKU {e(i["sku"])}</span></td>'
+        f'<td align="center" style="{cell}">{int(i["quantity"])}</td>'
+        f'<td align="right" style="{cell}">{_money(i["line_total"])}</td></tr>'
         for i in items
-    )
-    table = (
-        "<table border='1' cellpadding='6' cellspacing='0' style='border-collapse:collapse'>"
-        "<tr><th>Sản phẩm</th><th>SKU</th><th>SL</th><th>Thành tiền</th></tr>"
-        f"{rows}<tr><td colspan='3'><b>Tổng tiền</b> ({'đã thanh toán' if paid else 'chưa thanh toán'})</td>"
-        f"<td style='text-align:right'><b>{_money(d['total_amount'])}</b></td></tr></table>"
-    )
-    if paid:
-        action = (
-            f"<p>Vui lòng liên hệ <b>{e(contact_text)}</b> để chọn cách nhận hàng:</p>"
-            f"<ul><li>Nhận tại cửa hàng: {e(branch)} - {e(address)}</li><li>Giao tận nơi</li></ul>"
-            f"<p>Hàng được giữ cho bạn đến <b>{deadline}</b>.</p>"
-        )
-        intro = f"Đơn đặt trước <b>{e(code)}</b> của bạn đã được thanh toán và hàng đã sẵn sàng."
-    else:
-        action = (
-            f"<p>Mời bạn đến <b>{e(branch)}</b> ({e(address)}) để thanh toán và nhận hàng trước <b>{deadline}</b>. "
-            f"Sau thời hạn này đơn hết hiệu lực.</p><p>Liên hệ: {e(contact_text)}.</p>"
-        )
-        intro = f"Hàng trong đơn đặt trước <b>{e(code)}</b> đã có tại <b>{e(branch)}</b>."
-    email_html = f"<p>Xin chào {e(name)},</p><p>{intro}</p>{table}{action}<p>Trân trọng,<br>DKat</p>"
+    ) or '<tr><td colspan="3">Chưa có thông tin sản phẩm.</td></tr>'
+    email_html = f"""<!doctype html>
+<html lang="vi">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>{e(subject)}</title>
+</head>
+<body style="margin:0;background:#f3f6f6;color:#182e36;font:16px/1.5 Arial,sans-serif">
+<table role="presentation" width="100%" cellspacing="0" cellpadding="0">
+<tr><td align="center" style="padding:16px 8px">
+<table role="presentation" width="100%" cellspacing="0" cellpadding="0"
+       style="max-width:600px;background:#fff;border-top:4px solid #12665d">
+<tr><td style="padding:24px 20px;overflow-wrap:anywhere">
+<strong style="color:#12665d">{e(store)}</strong>
+<h1 style="font-size:22px;line-height:1.3;margin:12px 0 20px">{title}</h1>
+<p>Xin chào {e(name)},</p>
+<p>{e(intro)}<br>Mã đơn: <span style="word-break:break-all">{e(code)}</span></p>
+<table width="100%" cellspacing="0" cellpadding="0" style="border-collapse:collapse;font-size:14px">
+<thead><tr>
+<th scope="col" align="left" style="{cell}">Sản phẩm</th>
+<th scope="col" width="14%" style="{cell}">SL</th>
+<th scope="col" width="32%" align="right" style="{cell}">Thành tiền</th>
+</tr></thead>
+<tbody>{rows}</tbody>
+<tfoot><tr><td colspan="2" style="{cell}"><strong>Tổng tiền</strong><br>{payment.capitalize()}</td>
+<td align="right" style="{cell}"><strong>{total}</strong></td></tr></tfoot>
+</table>
+<p>{instructions}<br>Cửa hàng giữ hàng cho bạn đến <strong>{deadline}</strong>.</p>
+<p style="background:#eef6f4;padding:14px"><strong>Nơi nhận hàng</strong><br>{e(location)}
+{('<br>' + e(contact)) if contact else ''}</p>
+<p style="margin-bottom:0">Trân trọng,<br>{e(store)}</p>
+</td></tr></table>
+</td></tr></table>
+</body></html>"""
     return RenderedTemplate(sms=_sms(template_type, d, deadline_short), email_subject=subject, email_body=body, email_html=email_html)

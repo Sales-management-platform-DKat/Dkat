@@ -27,6 +27,7 @@ def check(name: str, ok: bool, detail: str = "") -> None:
 
 HOLD = datetime(2026, 12, 1, 21, 30)  # Vietnam time
 DATA = {
+    "store_name": "Khang Test",
     "customer_name": "Nguyễn Văn Ấn",
     "preorder_code": "PD-261124-A1B2",
     "branch_name": "Chi nhánh Quận 1",
@@ -63,11 +64,15 @@ def main() -> int:
           "Ấn" in s and "Áo sơ mi mẫu - Xanh M x2" in s and "CN Quận 1" in s and "Mời đến mua trước 21:30 01/12" in s, s)
     check("Mẫu 1 SMS: có số SP khác (+1 SP) và mã đơn", "+1 SP" in s and "PD-261124-A1B2" in s, s)
     check("Mẫu 1 email: tên đầy đủ, chi nhánh + địa chỉ, hạn giữ hàng đầy đủ",
-          "Xin chào Nguyễn Văn Ấn" in b and "Chi nhánh Quận 1 (12 Lê Lợi, Q.1, TP.HCM)" in b and "trước 21:30 ngày 01/12/2026" in b, b)
+          "Xin chào Nguyễn Văn Ấn" in b and "Chi nhánh Quận 1 (12 Lê Lợi, Q.1, TP.HCM)" in b and "đến 21:30 ngày 01/12/2026" in b, b)
     check("Mẫu 1 email: đủ danh sách sản phẩm + số lượng + tổng, ghi chưa thanh toán",
           "Áo sơ mi mẫu - Xanh M (SKU SP-MAU-02-XANH-M) x 2: 500.000đ" in b and "Quần kaki mẫu - Đen M (SKU SP-MAU-03-M) x 1: 300.000đ" in b
           and "Tổng tiền: 800.000đ (chưa thanh toán)" in b, b)
-    check("Mẫu 1 email: tiêu đề có mã đơn và hạn", unpaid.email_subject == "[DKat] Hàng đã về - đơn PD-261124-A1B2: mời đến mua trước 01/12", unpaid.email_subject)
+    for message in (unpaid, paid):
+        check("Tiêu đề ngắn theo cửa hàng, mã đơn đầy đủ trong nội dung",
+              message.email_subject == "[Khang Test] Sản phẩm bạn đặt trước đã có hàng"
+              and all(DATA["preorder_code"] in part and "Khang Test" in part
+                      for part in (message.email_body, message.email_html)), message.email_subject)
 
     # ---- mẫu 2: đã thanh toán
     s, b = paid.sms, paid.email_body
@@ -75,8 +80,8 @@ def main() -> int:
           "Chào Ấn" in s and "Áo sơ mi" in s and "x2 +1 SP" in s and "CN Quận 1" in s and "giữ đến 21:30 01/12" in s
           and "028 3822 1001" in s and "nhận tại cửa hàng/giao tận nơi" in s, s)
     check("Mẫu 2 email: tên, đã thanh toán, SĐT, nhận tại cửa hàng (chi nhánh + địa chỉ) / giao tận nơi, hạn giữ",
-          "Xin chào Nguyễn Văn Ấn" in b and "đã được thanh toán" in b and "liên hệ 028 3822 1001" in b
-          and "Nhận tại cửa hàng: Chi nhánh Quận 1 - 12 Lê Lợi, Q.1, TP.HCM" in b and "Giao tận nơi" in b and "đến 21:30 ngày 01/12/2026" in b, b)
+          "Xin chào Nguyễn Văn Ấn" in b and "đã thanh toán" in b and "Điện thoại: 028 3822 1001" in b
+          and "Chi nhánh Quận 1 (12 Lê Lợi, Q.1, TP.HCM)" in b and "giao tận nơi" in b and "đến 21:30 ngày 01/12/2026" in b, b)
     check("Mẫu 2 email: đủ sản phẩm + số lượng, tổng (đã thanh toán)",
           "x 2: 500.000đ" in b and "x 1: 300.000đ" in b and "Tổng tiền: 800.000đ (đã thanh toán)" in b, b)
 
@@ -84,7 +89,8 @@ def main() -> int:
     for label, r in (("Mẫu 1", unpaid), ("Mẫu 2", paid)):
         h = r.email_html
         check(f"{label} HTML: bảng sản phẩm (tên, SKU, SL, thành tiền) và tổng",
-              "<table" in h and "Áo sơ mi mẫu - Xanh M</td><td>SP-MAU-02-XANH-M</td><td style='text-align:right'>2</td>" in h and "800.000đ" in h, h[:200])
+              all(value in h for value in ("<table", "Áo sơ mi mẫu - Xanh M", "SP-MAU-02-XANH-M",
+                                           ">2</td>", "500.000đ", "800.000đ", "028 3822 1001")), h[:200])
     evil = {**DATA, "customer_name": "<script>alert(1)</script>", "items": [{**DATA["items"][0], "name": "<b>x</b>"}]}
     h = render_template(TEMPLATE_READY_PAID, evil).email_html
     check("HTML escape tên khách / tên sản phẩm (chặn chèn mã)", "<script>" not in h and "&lt;script&gt;" in h and "&lt;b&gt;x&lt;/b&gt;" in h, h[:200])
@@ -107,7 +113,7 @@ def main() -> int:
               sms_ok(r.sms) and long_data["preorder_code"] in r.sms and "01/12" in r.sms, f"{len(remove_accents(r.sms))}: {r.sms}")
     r = render_template(TEMPLATE_READY_PAID, {**DATA, "contact_phone": None})
     check("Không có SĐT: SMS ghi 'Liên hệ cửa hàng', email ghi chi nhánh + địa chỉ",
-          "Liên hệ cửa hàng" in r.sms and "liên hệ Chi nhánh Quận 1 (12 Lê Lợi, Q.1, TP.HCM)" in r.email_body, r.sms)
+          "Liên hệ cửa hàng" in r.sms and "Nơi nhận hàng: Chi nhánh Quận 1 (12 Lê Lợi, Q.1, TP.HCM)" in r.email_body and "Điện thoại:" not in r.email_body, r.sms)
 
     # ---- choice and helpers
     check("PAID -> mẫu 2; UNPAID / REFUNDED / None -> mẫu 1",
